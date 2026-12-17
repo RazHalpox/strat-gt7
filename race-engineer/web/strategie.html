@@ -61,8 +61,10 @@ nav.tabs button:hover:not([aria-selected=true]){color:var(--fg)}
 .exnote{margin:0}
 #v-par .two{align-items:stretch}
 .tyretbl input[type=text]{min-width:0;width:100%}
+.tyretbl select{width:auto;min-width:118px;max-width:none}
+.tyretbl tr.no td:not(:last-child){opacity:.4}
 @media (max-width:480px){.tyretbl .tn{display:none}.tyretbl td:not(:first-child){min-width:0}}
-@media (max-width:400px){.tyretbl input{font-size:14px!important;padding:7px 5px!important;letter-spacing:-.03em}.tyretbl th,.tyretbl td{padding-left:3px!important;padding-right:3px!important}.tyretbl input[id$="-life"]{width:46px!important;min-width:0!important}}
+@media (max-width:400px){.tyretbl input{font-size:14px!important;padding:7px 5px!important;letter-spacing:-.03em}.tyretbl th,.tyretbl td{padding-left:3px!important;padding-right:3px!important}.tyretbl input[id$="-life"]{width:46px!important;min-width:0!important}.tyretbl select{min-width:0;width:97px;font-size:13px!important;padding:7px 2px!important}.tyretbl input[id$="-lap"]{width:79px!important}.tyretbl td:not(:first-child){min-width:0!important}}
 .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
 @media (max-width:860px){.two{grid-template-columns:minmax(0,1fr)}}
 .panel{background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:16px;min-width:0}
@@ -326,7 +328,7 @@ nav.tabs3 a:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
     <section class="panel step">
       <h2><b class="num">3</b>Tes gommes</h2>
       <div class="tbl"><table class="tyretbl" style="min-width:0">
-        <thead><tr><th class="l">Gomme</th><th>Temps au tour</th><th>Vie</th><th>Imposée</th></tr></thead>
+        <thead><tr><th class="l">Gomme</th><th>Temps au tour</th><th>Vie</th><th>Règle</th></tr></thead>
         <tbody id="tyres"></tbody>
       </table></div>
       <p class="note">Temps au tour <b>moyen</b> (m:ss.sss). Vie = nombre de tours avant que l'usure coûte trop cher.</p>
@@ -374,14 +376,16 @@ const MAX=999;
 $("tyres").innerHTML=COMPS.map(c=>`<tr><td class="lbl">${chip(c.k)} <span class="tn">${c.name}</span></td>
   <td><input type="text" id="${c.k}-lap" inputmode="decimal" aria-label="Temps au tour ${c.name}"></td>
   <td><input type="number" id="${c.k}-life" min="1" step="1" aria-label="Vie ${c.name} en tours"></td>
-  <td class="l"><input type="checkbox" id="${c.k}-req" aria-label="${c.name} obligatoire"></td></tr>`).join("");
+  <td class="l"><select id="${c.k}-use" aria-label="Règle pour la gomme ${c.name}"><option value="ok">Autorisée</option><option value="req">Imposée</option><option value="no">Interdite</option></select></td></tr>`).join("");
 const FIELDS=["circuit","mode","duree","laps","tank","start","rate","consMode","cAvg","mDeb","mFin","mTours","pitMode","pitFull","pitTyre","qty","nReq"];
-function fillForm(){FIELDS.forEach(f=>$(f).value=S[f]);COMPS.forEach(c=>{["lap","life"].forEach(f=>$(`${c.k}-${f}`).value=S[c.k][f]);$(`${c.k}-req`).checked=!!S[c.k].req})}
+function fillForm(){FIELDS.forEach(f=>$(f).value=S[f]);COMPS.forEach(c=>{["lap","life"].forEach(f=>$(`${c.k}-${f}`).value=S[c.k][f]);$(`${c.k}-use`).value=S[c.k].no?"no":S[c.k].req?"req":"ok";$(`${c.k}-use`).closest("tr").classList.toggle("no",!!S[c.k].no)})}
 document.addEventListener("input",e=>{const el=e.target,id=el.id;if(!id)return;
   if(FIELDS.includes(id)){S[id]=el.value;
     // passage à « je tape ma conso » : on part de la conso mesurée
     if(id==="consMode"&&el.value==="avg"&&!(num(S.cAvg)>0)){const c=(num(S.mDeb)-num(S.mFin))/num(S.mTours);if(c>0){S.cAvg=String(Math.round(c*100)/100);$("cAvg").value=S.cAvg}}}
-  else{const m=id.match(/^([SMH])-(lap|life|req)$/);if(!m)return;S[m[1]][m[2]]=el.type==="checkbox"?el.checked:el.value}
+  else{const m=id.match(/^([SMH])-(lap|life|use)$/);if(!m)return;
+    if(m[2]==="use"){S[m[1]].req=el.value==="req";S[m[1]].no=el.value==="no";el.closest("tr").classList.toggle("no",S[m[1]].no)} // interdite : jamais proposée
+    else S[m[1]][m[2]]=el.value}
   selN=null;touched=true;save();render()});
 function syncSeg(){document.querySelectorAll(".choix").forEach(g=>{const v=S[g.dataset.for];
   g.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.v===String(v))))})}
@@ -400,7 +404,7 @@ function derive(){
   P.c0=P.cAvg?num(S.cAvg):(num(S.mDeb)-num(S.mFin))/num(S.mTours);
   P.c=P.c0;   // conso avec les réglages du salon de la course
   P.comps=COMPS.map(c=>{const x=S[c.k],life=Math.floor(num(x.life));
-    return{k:c.k,lap:parseLap(x.lap),req:!!x.req,life:Math.min(MAX,life),life0:life}});
+    return{k:c.k,lap:parseLap(x.lap),req:!!x.req&&!x.no,no:!!x.no,life:Math.min(MAX,life),life0:life}});
   P.fuelCap=x=>P.c>0?Math.min(MAX,Math.floor(x/P.c+1e-9)):MAX;
   P.stopTime=add=>P.pitMode==="rate"?P.pitTyre+add/P.rate:(add>0?P.pitFull:P.pitTyre);
   const bad=[];
@@ -408,7 +412,10 @@ function derive(){
   if(P.mode==="laps"&&!(P.L>0))bad.push("le nombre de tours");
   if(!(P.tank>0)||!(num(S.start)>=0))bad.push("le réservoir et le carburant au départ");
   if(!(P.c0>0))bad.push(P.cAvg?"la conso moyenne par tour":"la mesure de conso (carburant au début plus grand qu'à la fin, au moins 1 tour)");
-  P.comps.forEach(c=>{if(!(c.lap>0))bad.push(`le temps au tour ${CN[c.k]}`);if(!(c.life0>=1))bad.push(`la vie ${CN[c.k]} (au moins 1 tour)`)});
+  const okN=P.comps.filter(c=>!c.no).length;
+  if(!okN)bad.push("au moins une gomme autorisée (Règle)");
+  else P.nReq=Math.min(P.nReq,okN); // « 3 gommes minimum » avec une gomme interdite : les 2 autorisées suffisent
+  P.comps.forEach(c=>{if(c.no)return;if(!(c.lap>0))bad.push(`le temps au tour ${CN[c.k]}`);if(!(c.life0>=1))bad.push(`la vie ${CN[c.k]} (au moins 1 tour)`)});
   if(!(P.pitTyre>0))bad.push("le temps de changement de pneus uniquement (Stand) : il ne peut pas être à 0 s, sinon les arrêts pneus seuls deviennent gratuits");
   if(P.pitMode==="rate"&&!(P.rate>0))bad.push("le refuel rate");
   if(P.pitMode==="fixed"&&!(P.pitFull>0))bad.push("le temps d'arrêt complet (Stand) : il ne peut pas être à 0 s");
@@ -417,7 +424,7 @@ function derive(){
 // séquences de k relais qui respectent les règles ; chaque gomme utilisée peut ouvrir, la suite va de la plus rapide à la plus lente
 function sequences(k,P){const out=[],C=P.comps;
   for(let a=0;a<=k;a++)for(let b=0;a+b<=k;b++){const counts=[a,b,k-a-b];
-    if(C.some((c,j)=>c.req&&counts[j]<1))continue;
+    if(C.some((c,j)=>c.req&&counts[j]<1||c.no&&counts[j]>0))continue; // imposée absente ou interdite utilisée
     if(counts.filter(x=>x>0).length<P.nReq)continue;
     const flat=[];C.forEach((c,j)=>{for(let x=0;x<counts[j];x++)flat.push(c)});flat.sort((p,q)=>p.lap-q.lap);
     const seen=new Set();flat.forEach((f,fi)=>{if(seen.has(f.k))return;seen.add(f.k);const rest=flat.slice();rest.splice(fi,1);out.push([f,...rest])})}
@@ -514,7 +521,8 @@ function render(){
     :`<span>Avec carburant : <b>${f0(P.pitFull)} s</b></span><span>Pneus seuls : <b>${f0(P.pitTyre)} s</b></span><span class="hint">le refuel rate n'est pas utilisé</span>`;
   const reqs=P.comps.filter(c=>c.req).map(c=>CN[c.k]);
   const kmin=Math.max(1,reqs.length,P.nReq);
-  $("ruleNote").textContent=`Règle appliquée : ${reqs.length?`au moins un relais en ${reqs.join(", ")}`:"aucune gomme imposée"}${P.nReq>1?`, et ${P.nReq} gommes différentes minimum`:""}. Il faut donc ${plural(kmin-1,"arrêt")} au minimum. Un train neuf est monté à chaque arrêt.`;
+  const nos=P.comps.filter(c=>c.no).map(c=>CN[c.k]);
+  $("ruleNote").textContent=`Règle appliquée : ${reqs.length?`au moins un relais en ${reqs.join(", ")}`:"aucune gomme imposée"}${P.nReq>1?`, et ${P.nReq} gommes différentes minimum`:""}${nos.length?`, sans ${nos.join(" ni ")} (interdite${nos.length>1?"s":""})`:""}. Il faut donc ${plural(kmin-1,"arrêt")} au minimum. Un train neuf est monté à chaque arrêt.`;
   // autonomie
   const L=num(S.qty),qs=[100,75,50,25].filter(q=>q<=P.tank);if(L>0&&!qs.includes(L))qs.push(L);qs.sort((a,b)=>b-a);
   const mid=P.comps.find(c=>c.k==="M");
@@ -681,13 +689,13 @@ const ORDER={hms:["H","M","S"],smh:["S","M","H"]};
 function presetSeq(order,k){k=Math.max(3,k);const out=[],base=Math.floor(k/3),extra=k%3;
   order.forEach((g,i)=>{for(let x=0;x<base+(i<extra?1:0);x++)out.push(g)});return out}
 function manualCheck(P){const seq=S.seq||[];const msgs=[];
-  const used=new Set(seq);P.comps.forEach(c=>{if(c.req&&!used.has(c.k))msgs.push(`${CN[c.k]} obligatoire absent`)});
+  const used=new Set(seq);P.comps.forEach(c=>{if(c.req&&!used.has(c.k))msgs.push(`${CN[c.k]} obligatoire absent`);if(c.no&&used.has(c.k))msgs.push(`${CN[c.k]} interdit dans cette course`)});
   if(used.size<P.nReq)msgs.push(`${P.nReq} gommes différentes demandées`);return msgs}
 function renderRelays(){
-  $("relays").innerHTML=(S.seq||[]).map((g,i)=>`<div class="relay"><span class="rl">R${i+1}</span><div class="pick3">${COMPS.map(c=>`<button type="button" data-i="${i}" data-g="${c.k}" aria-pressed="${g===c.k}" aria-label="Relais ${i+1} en ${c.name}">${chip(c.k)}</button>`).join("")}</div><label class="lt"><input type="number" min="1" max="999" step="1" inputmode="numeric" data-fix="${i}" value="${(S.lapsFix||[])[i]>0?S.lapsFix[i]:""}" placeholder="auto" aria-label="Nombre de tours du relais ${i+1} (vide = automatique)">t</label>${S.seq.length>1?`<button type="button" class="x" data-act="del" data-i="${i}" aria-label="Retirer le relais ${i+1}">✕</button>`:""}</div>`).join("")}
+  $("relays").innerHTML=(S.seq||[]).map((g,i)=>`<div class="relay"><span class="rl">R${i+1}</span><div class="pick3">${COMPS.filter(c=>!S[c.k].no||g===c.k).map(c=>`<button type="button" data-i="${i}" data-g="${c.k}" aria-pressed="${g===c.k}" aria-label="Relais ${i+1} en ${c.name}">${chip(c.k)}</button>`).join("")}</div><label class="lt"><input type="number" min="1" max="999" step="1" inputmode="numeric" data-fix="${i}" value="${(S.lapsFix||[])[i]>0?S.lapsFix[i]:""}" placeholder="auto" aria-label="Nombre de tours du relais ${i+1} (vide = automatique)">t</label>${S.seq.length>1?`<button type="button" class="x" data-act="del" data-i="${i}" aria-label="Retirer le relais ${i+1}">✕</button>`:""}</div>`).join("")}
 let lastBest=null,lastSel=null,lastP=null;
 $("tyrePanel").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
-  if(b.dataset.mode){S.manual=b.dataset.mode==="manual";if(S.manual&&!(S.seq&&S.seq.length))S.seq=lastBest?lastBest.seq.map(g=>g.k):["H","M","S"];}
+  if(b.dataset.mode){S.manual=b.dataset.mode==="manual";if(S.manual&&!(S.seq&&S.seq.length))S.seq=lastBest?lastBest.seq.map(g=>g.k):["H","M","S"].filter(k=>!S[k].no);}
   else if(b.dataset.g){S.seq[+b.dataset.i]=b.dataset.g}
   else if(b.dataset.act==="del"){S.seq.splice(+b.dataset.i,1);(S.lapsFix||[]).splice(+b.dataset.i,1)}
   else if(b.dataset.act==="add"){S.seq.push(S.seq.length?S.seq[S.seq.length-1]:"M")}

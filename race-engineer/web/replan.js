@@ -16,18 +16,19 @@ function params(c){
     pitMode:S.pitMode||"rate",pitFull:num(S.pitFull),pitTyre:num(S.pitTyre),nReq:+S.nReq||1};
   const c0=S.consMode==="avg"?num(S.cAvg):(num(S.mDeb)-num(S.mFin))/num(S.mTours);
   P.c=c>0?c:c0;
-  P.comps=KS.map(k=>{const x=S[k]||{};return{k,lap:parseLap(x.lap),life:Math.floor(num(x.life)),req:!!x.req}});
+  P.comps=KS.map(k=>{const x=S[k]||{};return{k,lap:parseLap(x.lap),life:Math.floor(num(x.life)),req:!!x.req&&!x.no,no:!!x.no}});
+  P.nReq=Math.max(1,Math.min(P.nReq,P.comps.filter(g=>!g.no).length)); // gomme interdite : on ne peut pas en exiger 3
   P.fuelCap=x=>P.c>0?Math.max(0,Math.floor(x/P.c+1e-9)):999;
   P.stopTime=add=>P.pitMode==="rate"?P.pitTyre+add/P.rate:(add>0?P.pitFull:P.pitTyre);
   const ok=P.c>0&&P.tank>0&&P.pitTyre>0&&(P.pitMode!=="rate"||P.rate>0)&&(P.pitMode!=="fixed"||P.pitFull>0)&&
-    P.comps.every(g=>g.lap>0&&g.life>=1)&&(P.mode==="laps"?P.L>0:P.T>0);
+    P.comps.some(g=>!g.no)&&P.comps.every(g=>g.no||g.lap>0&&g.life>=1)&&(P.mode==="laps"?P.L>0:P.T>0);
   return ok?P:null;
 }
 
 // suites de k relais qui respectent les règles, en tenant compte des gommes déjà utilisées
 function sequences(k,P,used,first){const out=[],C=P.comps;
   for(let a=0;a<=k;a++)for(let b=0;a+b<=k;b++){const n=[a,b,k-a-b];
-    if(C.some((g,j)=>g.req&&!used.has(g.k)&&n[j]<1))continue;
+    if(C.some((g,j)=>g.req&&!used.has(g.k)&&n[j]<1||g.no&&n[j]>0))continue; // imposée manquante ou interdite
     const kinds=new Set(used);C.forEach((g,j)=>{if(n[j]>0)kinds.add(g.k)});if(kinds.size<P.nReq)continue;
     const flat=[];C.forEach((g,j)=>{for(let x=0;x<n[j];x++)flat.push(g)});flat.sort((p,q)=>p.lap-q.lap);
     const seen=new Set();flat.forEach((f,fi)=>{if(seen.has(f.k)||(first&&f.k!==first))return;seen.add(f.k);
