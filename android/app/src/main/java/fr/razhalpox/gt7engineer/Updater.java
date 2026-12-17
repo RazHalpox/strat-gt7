@@ -133,18 +133,23 @@ public final class Updater {
     private static void download(final Activity a) {
         try {
             android.app.DownloadManager dm = (android.app.DownloadManager) a.getSystemService(Context.DOWNLOAD_SERVICE);
+            android.content.SharedPreferences sp = a.getSharedPreferences("maj", Context.MODE_PRIVATE);
+            long old = sp.getLong("id", -1);
+            if (old >= 0) try { dm.remove(old); } catch (Exception ignored) {} // efface la mise à jour précédente
             java.io.File dir = a.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS);
-            if (dir != null) for (java.io.File f : dir.listFiles() != null ? dir.listFiles() : new java.io.File[0])
-                if (f.getName().startsWith("simracedash")) f.delete(); // anciennes mises à jour
+            java.io.File[] olds = dir != null ? dir.listFiles() : null;   // anciennes versions (dossier privé)
+            if (olds != null) for (java.io.File f : olds) if (f.getName().startsWith("simracedash")) f.delete();
+            // Dossier « Téléchargements » public : le fichier y reste visible. Dans le dossier privé de l'appli,
+            // certaines tablettes (Honor, Huawei…) n'arrivent pas à ouvrir l'APK depuis la notification.
             android.app.DownloadManager.Request r = new android.app.DownloadManager.Request(Uri.parse(BASE + "simracedash.apk"))
                     .setTitle("SimRaceDash · mise à jour")
                     .setDescription("Touche ici quand c'est fini pour installer")
                     .setMimeType("application/vnd.android.package-archive")
                     .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    .setDestinationInExternalFilesDir(a, android.os.Environment.DIRECTORY_DOWNLOADS, "simracedash-" + System.currentTimeMillis() + ".apk");
-            dm.enqueue(r);
+                    .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, "SimRaceDash-mise-a-jour.apk");
+            sp.edit().putLong("id", dm.enqueue(r)).apply();
             new AlertDialog.Builder(a).setTitle("Téléchargement lancé")
-                    .setMessage("La mise à jour se télécharge (regarde les notifications).\n\nQuand c'est fini, touche la notification « SimRaceDash · mise à jour » pour l'installer. Tes réglages et ta stratégie sont gardés.")
+                    .setMessage("La mise à jour se télécharge (regarde les notifications).\n\nQuand c'est fini, touche la notification « SimRaceDash · mise à jour » pour l'installer.\n\nSi rien ne s'ouvre : appli Fichiers › Téléchargements › SimRaceDash-mise-a-jour.apk. Si Android le demande, autorise « Fichiers » à installer des applis.\n\nTes réglages et ta stratégie sont gardés.")
                     .setPositiveButton("OK", null).show();
         } catch (Exception e) {
             // secours : le navigateur
