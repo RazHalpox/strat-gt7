@@ -370,7 +370,8 @@ function simulate(seq,caps,L,P,bal){
   if(bal){// gommes choisies : tours répartis au plus égal entre les relais
     while(rem>0){let j=-1;for(let i=0;i<k;i++)if(s[i]<caps[i]&&(j<0||s[i]<s[j]))j=i;if(j<0)break;s[j]++;rem--}}
   else{const order=seq.map((g,i)=>i).sort((a,b)=>seq[a].lap-seq[b].lap||caps[b]-caps[a]);
-    for(const i of order){const a=Math.min(caps[i]-s[i],rem);s[i]+=a;rem-=a;if(!rem)break}}
+    for(const i of order){const a=Math.min(caps[i]-s[i],rem);s[i]+=a;rem-=a;if(!rem)break}
+    if(P.pitMode==="fixed"&&k>1&&k<7)spareFuelStops(seq,caps,s,P)}
   let fuel=P.start,drive=0,pits=0,lapNo=1;const rows=[];
   for(let i=0;i<k;i++){
     let stop=null;
@@ -381,16 +382,44 @@ function simulate(seq,caps,L,P,bal){
   }
   return{seq,s,rows,drive,pits,time:drive+pits,laps:L};
 }
+// temps d'arrêt fixes : un arrêt sans essence coûte moins cher qu'un arrêt complet.
+// On déplace des tours d'un relais à l'autre tant que ça fait gagner du temps.
+function spareFuelStops(seq,caps,s,P){const k=seq.length;
+  const cost=()=>{let f=P.start,t=0;for(let i=0;i<k;i++){if(i){const need=s[i]*P.c-f,add=need>1e-9?Math.min(need,P.tank-f):0;f+=add;t+=P.stopTime(add)}t+=s[i]*seq[i].lap;f-=s[i]*P.c}return t};
+  let best=cost();
+  for(let turn=0;turn<12;turn++){let mv=null;
+    for(let i=0;i<k;i++)for(let j=0;j<k;j++){if(i===j)continue;
+      for(let m=1;m<s[i]&&s[j]+m<=caps[j];m++){s[i]-=m;s[j]+=m;const t=cost();s[i]+=m;s[j]-=m;if(t<best-1e-6){best=t;mv=[i,j,m]}}}
+    if(!mv)return;s[mv[0]]-=mv[2];s[mv[1]]+=mv[2]}}
+// heure à laquelle commence le dernier tour (arrêt compris s'il y en a un juste avant)
+const lastStart=r=>{const x=r.rows[r.rows.length-1];return r.time-r.seq[r.seq.length-1].lap-(x.laps===1&&x.stop?x.stop.t:0)};
 function bestForSeq(seq,P,bal){
   const caps=seq.map((g,i)=>Math.min(i?P.fuelCap(P.tank):P.fuelCap(P.start),g.life));
   if(caps.some(c=>c<1))return null;
   const k=seq.length,sum=caps.reduce((a,b)=>a+b,0);
   if(P.mode==="laps")return P.L>=k&&P.L<=sum?simulate(seq,caps,P.L,P,bal):null;
   // course à la durée : tours de course = premier passage sur la ligne après la fin du chrono
-  if(simulate(seq,caps,sum,P,bal).time<P.T)return null;
-  let lo=k,hi=sum;while(lo<hi){const m=Math.floor((lo+hi)/2);if(simulate(seq,caps,m,P,bal).time>=P.T)hi=m;else lo=m+1}
-  return simulate(seq,caps,lo,P,bal);
+  const lo=firstAfter(seq,caps,sum,P,bal);if(lo===null)return null;
+  let r=simulate(seq,caps,lo,P,bal);if(bal||!P.last)return r;
+  if(k>P.last)return null; // plus de relais que de tours possibles
+  // un tour de plus si le dernier commence encore avant la fin du chrono (sinon un arrêt inutile paraîtrait meilleur)
+  for(let n=lo+1;n<=Math.min(sum,P.last);n++){const q=simulate(seq,caps,n,P,bal);if(lastStart(q)>=P.T)break;r=q}
+  return r;
 }
+// plus petit nombre de tours qui dépasse la fin du chrono avec ces relais (null : ils ne vont pas jusqu'au bout)
+function firstAfter(seq,caps,sum,P,bal){
+  const memo=P.memo||(P.memo=new Map()),key=(bal?"=":"")+seq.map(g=>g.k).join("");if(memo.has(key))return memo.get(key);
+  let lo=null;
+  if(simulate(seq,caps,sum,P,bal).time>=P.T){let hi=sum;lo=seq.length;
+    while(lo<hi){const m=Math.floor((lo+hi)/2);if(simulate(seq,caps,m,P,bal).time>=P.T)hi=m;else lo=m+1}}
+  memo.set(key,lo);return lo}
+// course à la durée : dernier tour de la course = le premier qu'aucune stratégie ne peut boucler avant la fin du chrono
+function lastLap(P,kmin){let before=0,first=null;
+  for(let k=kmin;k<=25;k++){if(first!==null&&k>first+3)break;
+    for(const seq of sequences(k,P)){const caps=seq.map((g,i)=>Math.min(i?P.fuelCap(P.tank):P.fuelCap(P.start),g.life));if(caps.some(c=>c<1))continue;
+      const sum=caps.reduce((a,b)=>a+b,0),lo=firstAfter(seq,caps,sum,P);
+      if(lo===null)before=Math.max(before,sum);else{if(first===null)first=k;if(lo>k)before=Math.max(before,lo-1)}}}
+  return first===null?0:Math.max(before+1,first)}
 // temps et carburant d'un plan dont on connaît les tours de chaque relais (s)
 function runPlan(seq,s,P,cs){
   const k=seq.length;let fuel=P.start,drive=0,pits=0,lapNo=1;const rows=[];
@@ -463,7 +492,7 @@ function render(){
   const al=$("alert"),clear=()=>["kpis","strats","plan","bar"].forEach(i=>$(i).innerHTML="");
   if(P.bad.length){al.hidden=false;al.innerHTML=`Complète dans Paramètres : ${P.bad.join(", ")}.`;clear();return}
   // stratégies
-  const list=[];let first=null;
+  const list=[];let first=null;P.last=P.mode==="time"?lastLap(P,kmin):0;
   for(let k=kmin;k<=25;k++){if(first!==null&&k>first+3)break;const r=solve(k,P);if(r){if(first===null)first=k;list.push(r)}}
   // gommes choisies à la main
   document.querySelectorAll("#tyrePanel .modebar button").forEach(b=>b.setAttribute("aria-pressed",(b.dataset.mode==="manual")===!!S.manual));
