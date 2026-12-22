@@ -440,7 +440,7 @@ function say(text){if(!voiceOn||window.gt7Replay||!("speechSynthesis" in window)
 function sayLap(ms){const m=Math.floor(ms/60000),s=Math.floor(ms%60000/1000),d=Math.floor(ms%1000/100);return`${m} minute${m>1?"s":""} ${s} ${d?"et "+d:""}`.trim()}
 $("voiceBtn").addEventListener("click",()=>{voiceOn=!voiceOn;$("voiceBtn").classList.toggle("on",voiceOn);$("voiceBtn").setAttribute("aria-pressed",voiceOn);
   $("voiceBtn").textContent=voiceOn?"🎧 On":"🎧 Off";if(voiceOn)say("Radio check. Je suis avec toi.")});
-let fuelShort=null;
+let fuelShort=null,fuelNow={};const nT=n=>n+(n>1?" tours":" tour");
 // carburant affiché en % du réservoir, à 1 décimale (1 % = 1 L avec un réservoir de 100 L)
 let FK=1;const P1=x=>fin(x)?f1(x*FK):"–";
 // conso au tour en % : 1, 2 ou 3 décimales (⚙ Réglages)
@@ -448,7 +448,7 @@ let FDEC=1;const PC=x=>fin(x)?(Math.round(x*FK*10**FDEC)/10**FDEC).toLocaleStrin
 function engineer(laps,live,lapsLeft,nx){
   // premier contact : message de liaison, sans relire les tours déjà faits
   if(lastSpokenLap===null){lastSpokenLap=laps.length?laps[laps.length-1].n:0;
-    const L=live||{};radio(`Liaison radio établie.${L.lap?` Tour ${L.lap} en cours.`:""}${fin(lapsLeft)?` Carburant pour ${Math.floor(lapsLeft)} tours.`:""}`);return}
+    const L=live||{};radio(`Liaison radio établie.${L.lap?` Tour ${L.lap} en cours.`:""}${fin(lapsLeft)?` Carburant pour ${nT(Math.floor(lapsLeft))}.`:""}`);return}
   if(!laps.length)return;
   // drapeau à damier : annoncé une fois, puis l'ingénieur se tait jusqu'à la course suivante
   const dn=Race.finished(live||{},laps);
@@ -463,27 +463,23 @@ function engineer(laps,live,lapsLeft,nx){
   if(!O.stratAlerts){} // alertes de stratégie coupées (⚙ Réglages)
   else if(nx&&!nx.done&&nx.inLaps===0){t+=` Box box, ce tour-ci. ${CN[nx.g]}${addL(nx)>0?`, ${Math.round(addL(nx)*FK)} pour cent`:", pneus seuls"}.`;alert=true}
   else if(nx&&!nx.done&&O.warnLaps>0&&nx.inLaps<=O.warnLaps){t+=` Arrêt dans ${nx.inLaps} tour${nx.inLaps>1?"s":""}. On passe en ${CN[nx.g]}.`;alert=true}
-  if(fuelShort&&fin(lapsLeft)&&Math.floor(lapsLeft)>1){const n=Math.floor(lapsLeft),ok=fuelShort.tgt>=fuelShort.cons*0.88,v=PC(fuelShort.tgt);
-    t+=fuelShort.toStop?` Attention, essence pour ${n} tours seulement, l'arrêt prévu est trop loin. ${ok?`Vise ${v} pour cent par tour.`:"Rentre plus tôt."}`
+  if(fuelShort&&fin(lapsLeft)&&!fuelNow.crit){const n=Math.floor(lapsLeft),ok=fuelShort.tgt>=fuelShort.cons*0.88,v=PC(fuelShort.tgt);
+    t+=fuelShort.toStop?` Attention, essence pour ${nT(n)} seulement, l'arrêt prévu est trop loin. ${ok?`Vise ${v} pour cent par tour.`:"Rentre plus tôt."}`
       :` Attention, il manque ${Math.round(fuelShort.miss*FK)} pour cent pour finir. ${ok?`Vise ${v} pour cent par tour.`:"Ravitaille."}`;alert=true}
   // arrivée prévue (course à la durée) : annoncée quand elle change
   const pr=Race.predict(live||{},laps);
   if(pr&&laps.length>=3&&pr.finalLap!==engineer._fin){if(engineer._fin!=null)t+=` Arrivée prévue au tour ${pr.finalLap}.`;engineer._fin=pr.finalLap}
   if(fin(lapsLeft)&&!alert){const n=Math.floor(lapsLeft);
-    if(n<=1&&O.fuelSafety)t+=" Carburant critique, rentre au stand ce tour-ci.";
-    else if(!nx&&n<O.fuelWarn)t+=` Carburant pour ${n} tours. Prépare l'arrêt.`;
-    else if(O.voiceFuelEvery>0&&last.n%O.voiceFuelEvery===0)t+=` Carburant pour ${n} tours.`;}
+    if(fuelNow.crit&&O.fuelSafety)t+=" Carburant critique, rentre au stand ce tour-ci.";
+    else if(!nx&&n<O.fuelWarn&&!fuelNow.enough)t+=` Carburant pour ${nT(n)}. Prépare l'arrêt.`;
+    else if(O.voiceFuelEvery>0&&last.n%O.voiceFuelEvery===0)t+=` Carburant pour ${nT(n)}.`;}
   if(t.trim())say(t.trim());
 }
 
 
 /* ---- plan de la stratégie (enregistré par la page Stratégie sur cet appareil) ---- */
 const CN={S:"Soft",M:"Medium",H:"Hard"};
-function readPlan(){try{return JSON.parse(localStorage.getItem("gt7-plan")||"null")}catch(e){return null}}
-// prochain arrêt : on rentre à la fin du dernier tour d'un relais
-function nextStop(lap){const p=readPlan();if(!p||!p.rows||!fin(lap))return null;
-  for(let i=0;i<p.rows.length-1;i++){const r=p.rows[i];if(r.to>=lap){const nx=p.rows[i+1];return{inLaps:r.to-lap,endLap:r.to,g:nx.g,stop:nx.stop,n:i+1}}}
-  return{done:true}}
+const readPlan=()=>Race.plan();
 // part du tour en cours qui reste à faire, mesurée à l'essence déjà brûlée depuis la ligne (0 à 1).
 // Sans tour précédent, ou après un ravitaillement dans ce tour : on compte le tour entier (prudent).
 function lapRem(L,laps,cons){if(!L||!fin(cons)||!(cons>0)||!fin(L.fuel)||!fin(L.lap))return 1;
@@ -493,29 +489,32 @@ function lapRem(L,laps,cons){if(!L||!fin(cons)||!(cons>0)||!fin(L.fuel)||!fin(L.
 // + tours du relais suivant, arrondi au litre le plus proche
 function liveAdd(nx,L,cons,rem,finish){const p=readPlan(),row=p&&p.rows&&p.rows[nx.n];
   if(!row||!fin(cons)||!(cons>0)||!fin(L.fuel))return null;
-  const last=nx.n===p.rows.length-1,laps=last&&fin(finish)&&finish>=row.from?finish-row.from+1:(row.laps||row.to-row.from+1),atStop=L.fuel-(nx.inLaps+(fin(rem)?rem:1))*cons,cap=L.fuel_cap>0?L.fuel_cap:100;
+  const end=nx.last&&fin(finish)&&finish>=nx.from?finish:L.total_laps>0?Math.min(row.to,L.total_laps):row.to,laps=end-nx.from+1,atStop=L.fuel-(nx.inLaps+(fin(rem)?rem:1))*cons,cap=L.fuel_cap>0?L.fuel_cap:100;
   const need=laps*cons-atStop;return need>0?Math.round(Math.min(need,cap-Math.max(0,atStop))):0}
 // litres à annoncer : le calcul en direct, sinon le plan (arrondi au litre le plus proche)
 function addL(nx){if(fin(nx.live))return nx.live;const st=nx.stop||{};return st.full?Math.round(st.add):0}
 function stopTxt(nx){const a=addL(nx);return`${CN[nx.g]||nx.g} · ${a>0?"+"+Math.round(a*FK)+" %":"pneus seuls"}`}
 
 
-/* ---- relais en cours d'après le plan de la stratégie ---- */
-function currentRelay(lap){const p=readPlan();if(!p||!p.rows||!fin(lap))return null;
-  const i=p.rows.findIndex(r=>lap>=r.from&&lap<=r.to);if(i<0)return null;return{i,row:p.rows[i],n:p.rows.length}}
+/* ---- relais en cours : commencé au dernier arrêt vu (rentrer un tour plus tôt ou plus tard que prévu ne fausse ni la gomme,
+   ni son âge) ; course suivie depuis son milieu sans arrêt vu : d'après le plan ---- */
+function currentRelay(lap,laps){const p=readPlan();if(!p||!p.rows||!fin(lap))return null;
+  const pit=laps.filter(l=>l.pit&&l.n<lap).pop(),from=pit?pit.n+1:lap===1||(laps.length&&laps[0].n===1)?1:0;
+  const i=from?Learn.rowAt(p.rows,from):p.rows.findIndex(r=>lap>=r.from&&lap<=r.to);
+  return i<0?null:{i,row:p.rows[i],n:p.rows.length,from:from||p.rows[i].from}}
+const span=(a,b)=>a===b?"T"+a:`T${a}–${b}`;
 function readStratLife(g){try{const o=JSON.parse(localStorage.getItem("gt7-endu-v1")||"null");const v=o&&o.S&&o.S[g]&&parseFloat(o.S[g].life);return v>0?v:NaN}catch(e){return NaN}}
 
 // bandeau : relais roulés (moyenne de conso), relais en cours, et relais encore prévus par la stratégie
 function renderBand(st,cur,rows,all){
   if($("cRel").hidden)return;
   $("bandAvg").textContent=all.length?"course "+PC(all.reduce((a,b)=>a+b,0)/all.length)+" %/t":"";
-  const done=st.map((r,i)=>{const pr=rows.find(x=>r.from>=x.from&&r.from<=x.to),avg=r.f.length?r.f.reduce((a,b)=>a+b,0)/r.f.length:NaN;
-    const now=i===st.length-1&&!!cur;return{g:pr?pr.g:"",n:i+1,from:r.from,to:now&&pr?pr.to:r.to,avg,now}});
-  const nextFrom=st.length?(cur?st[st.length-1].from:st[st.length-1].to+1):1;
-  const plan=rows.filter(x=>x.from>nextFrom||(!st.length&&x.from>=1)).map((x,j)=>({g:x.g,n:done.length+j+1,from:x.from,to:x.to,plan:true}));
+  const done=st.map((r,i)=>{const pr=rows[Learn.rowAt(rows,r.from)],avg=r.f.length?r.f.reduce((a,b)=>a+b,0)/r.f.length:NaN;
+    const now=i===st.length-1&&!!cur;return{g:pr?pr.g:"",n:i+1,from:r.from,to:now&&pr?Math.max(pr.to,r.to):r.to,avg,now}});
+  const plan=rows.slice(st.length?Learn.rowAt(rows,st[st.length-1].from)+1:0).map((x,j)=>({g:x.g,n:done.length+j+1,from:x.from,to:x.to,plan:true}));
   if(!st.length&&!plan.length){$("relBand").innerHTML='<div class="rb"><span class="rbH">Après le 1er tour</span><b>–</b></div>';return}
   const tiles=done.slice(-3).concat(plan).slice(0,6);
-  $("relBand").innerHTML=tiles.map(t=>`<div class="rb${t.now?" now":""}${t.plan?" plan":""}"><span class="rbH"><span class="chip ${t.g||"X"}">${t.g||"?"}</span><span><em>R${t.n}</em> · T${t.from}–${t.to}</span></span>`+
+  $("relBand").innerHTML=tiles.map(t=>`<div class="rb${t.now?" now":""}${t.plan?" plan":""}"><span class="rbH"><span class="chip ${t.g||"X"}">${t.g||"?"}</span><span><em>R${t.n}</em> · ${span(t.from,t.to)}</span></span>`+
     (t.plan?`<b>–</b><i>prévu · ${t.to-t.from+1} t</i>`:`<b>${fin(t.avg)?PC(t.avg):"–"}<small>%/t</small></b><i>${t.now?"en cours":t.to-t.from+1+" t"}</i>`)+`</div>`).join("")}
 // n'écrit un texte que s'il change : moins de travail pour le navigateur à chaque image de télémétrie
 // iPhone : après une rotation, on revient tout en haut (iOS peut laisser la page décalée)
@@ -551,19 +550,18 @@ function render(s){
   // prochain arrêt prévu
   // arrivée : nombre de tours de la course, ou tour d'arrivée prévu d'après ton rythme (course à la durée)
   const finishLap=Race.finishLap(L,laps),pred=Race.predict(L,laps);
-  const nx=nextStop(L.lap),stop=$("stop"),rem=lapRem(L,laps,cons);if(nx&&!nx.done)nx.live=liveAdd(nx,L,cons,rem,finishLap);
+  const nx=Race.nextStop(L.lap,L.total_laps,laps),stop=$("stop"),rem=lapRem(L,laps,cons);if(nx&&!nx.done)nx.live=liveAdd(nx,L,cons,rem,finishLap);
   // essence courte : ne tiendra pas jusqu'à l'arrêt prévu (ou jusqu'à l'arrivée au dernier relais)
-  const lapsTo=nx&&!nx.done?nx.inLaps+rem:(nx&&nx.done&&fin(finishLap)?finishLap-L.lap+rem:NaN);
-  fuelShort=O.fuelSafety&&fin(left)&&fin(lapsTo)&&left<lapsTo-0.05?{left,lapsTo,miss:Math.ceil((lapsTo-left)*cons),toStop:!!(nx&&!nx.done),
-    tgt:Race.target(L.fuel,lapsTo),cons,endLap:nx&&!nx.done?nx.endLap:finishLap}:null;
+  fuelNow=Race.fuelState(L,laps,cons,nx,rem);
+  fuelShort=O.fuelSafety&&fuelNow.short?Object.assign({cons},fuelNow):null;
   // conso à viser : faisable si l'économie demandée reste raisonnable (≤ 12 %)
   const tgtTxt=fuelShort&&fin(fuelShort.tgt)?(fuelShort.tgt>=cons*0.88?`Vise ${PC(fuelShort.tgt)} %/t (−${PC(cons-fuelShort.tgt)}) jusqu'au T${fuelShort.endLap}`:`Économie trop forte (${PC(fuelShort.tgt)} %/t) : rentre plus tôt`):"";
   // course terminée (drapeau à damier) : plus d'alerte carburant ni d'arrêt
   const done=Race.finished(L,laps);if(done)fuelShort=null;
   if(done){stop.className="stop done";T("stopTitle",`Course terminée · T${done.lap}`);$("stopText").textContent="Drapeau à damier"+(L.pos>0?` · P${L.pos}${L.cars>0?"/"+L.cars:""}`:"")}
-  else if(O.fuelSafety&&fin(left)&&left<1.5&&(fuelShort||!nx)&&!(nx&&!nx.done&&nx.inLaps===0)){stop.className="stop crit";T("stopTitle","Box box · carburant critique");$("stopText").textContent="Rentre au stand ce tour-ci"}
+  else if(O.fuelSafety&&fuelNow.crit&&!(nx&&!nx.done&&nx.inLaps===0)){stop.className="stop crit";T("stopTitle","Box box · carburant critique");$("stopText").textContent="Rentre au stand ce tour-ci"}
   else if(nx&&!nx.done){const txt=stopTxt(nx);
-    if(nx.inLaps===0){stop.className=O.stratAlerts?"stop crit":"stop";T("stopTitle",O.stratAlerts?"Box box · ce tour-ci":`Arrêt prévu ce tour-ci · T${nx.endLap}`);$("stopText").textContent=txt}
+    if(nx.inLaps===0){stop.className=O.stratAlerts?"stop crit":"stop";T("stopTitle",nx.late?`${O.stratAlerts?"Box box · arrêt":"Arrêt"} prévu au T${nx.late}`:O.stratAlerts?"Box box · ce tour-ci":`Arrêt prévu ce tour-ci · T${nx.endLap}`);$("stopText").textContent=txt}
     else if(fuelShort){stop.className="stop crit";T("stopTitle",`Essence courte · ${f1(left)} tours`);$("stopText").textContent=`${tgtTxt} · ${txt}`}
     else{stop.className="stop"+(O.stratAlerts&&O.warnLaps>0&&nx.inLaps<=O.warnLaps?" warn":"");T("stopTitle",`Arrêt dans ${nx.inLaps} tour${nx.inLaps>1?"s":""} · T${nx.endLap}`);$("stopText").textContent=txt}}
   else if(fuelShort){stop.className="stop warn";T("stopTitle",`Essence courte pour finir · ${f1(left)} tours`);$("stopText").textContent=fuelShort.tgt>=cons*0.88?`${tgtTxt} · il manque ${Math.round(fuelShort.miss*FK)} %`:`Il manque ${Math.round(fuelShort.miss*FK)} % : ravitaille`}
@@ -584,11 +582,12 @@ function render(s){
     const st=[];let cur=null;
     laps.forEach(l=>{if(!cur){cur={from:l.n,to:l.n,f:[]};st.push(cur)}cur.to=l.n;
       if(!l.pit&&fin(l.fuel)&&l.fuel>0.05)cur.f.push(l.fuel);if(l.pit)cur=null});
+    if(!cur&&st.length&&!done){const n=laps[laps.length-1].n+1;cur={from:n,to:n,f:[]};st.push(cur)} // tout juste sorti des stands : le nouveau relais est déjà en cours
     const plan=readPlan(),rows=plan&&plan.rows||[];
     const all=st.flatMap(r=>r.f);T("raceAvg",all.length?"course "+PC(all.reduce((a,b)=>a+b,0)/all.length)+" %":"");
     renderBand(st,cur,rows,all);
-    if(st.length){$("relays").innerHTML=st.map((r,i)=>{const pr=rows.find(x=>r.from>=x.from&&r.from<=x.to),g=pr?pr.g:"",avg=r.f.length?r.f.reduce((a,b)=>a+b,0)/r.f.length:NaN,live=i===st.length-1&&cur;
-      return`<div class="${live?"now":""}"><span class="chip ${g||"X"}">${g||"?"}</span><span class="who"><em>Relais ${i+1}</em> · T${r.from}–${r.to}${live?" · en cours":""}</span><b>${fin(avg)?PC(avg):"–"}<small>%/t</small></b></div>`}).slice(-4).join("")}}
+    if(st.length){$("relays").innerHTML=st.map((r,i)=>{const pr=rows[Learn.rowAt(rows,r.from)],g=pr?pr.g:"",avg=r.f.length?r.f.reduce((a,b)=>a+b,0)/r.f.length:NaN,live=i===st.length-1&&cur;
+      return`<div class="${live?"now":""}"><span class="chip ${g||"X"}">${g||"?"}</span><span class="who"><em>Relais ${i+1}</em> · ${span(r.from,r.to)}${live?" · en cours":""}</span><b>${fin(avg)?PC(avg):"–"}<small>%/t</small></b></div>`}).slice(-4).join("")}}
 
   // centre
   T("gear",L.gear===0?"R":L.gear>=15?"N":L.gear);
@@ -613,8 +612,8 @@ function render(s){
     if(fin(v)&&v<=-thr&&(L.brake||0)>5){b.className="slip lock";b.textContent="BLOQUE "+Math.round(-v)+" %"}
     else if(fin(v)&&v>=thr&&(L.throttle||0)>5){b.className="slip spin";b.textContent="PATINE "+Math.round(v)+" %"}
     else{b.className="slip";b.textContent=""}}
-  const cr=currentRelay(L.lap);
-  if(cr){const g=cr.row.g,life=readStratLife(g),done=L.lap-cr.row.from+1,ratio=fin(life)?done/life:NaN;
+  const cr=currentRelay(L.lap,laps);
+  if(cr){const g=cr.row.g,life=readStratLife(g),done=L.lap-cr.from+1,ratio=fin(life)?done/life:NaN;
     $("tyreChip").className="chip "+g;T("tyreChip",g);T("tyreRelay",`Relais ${cr.i+1}/${cr.n} · ${CN[g]}`);
     T("stintTxt",fin(life)?`${done}/${life} t`:`${done} t`);
     $("wear").style.width=(fin(ratio)?Math.min(100,ratio*100):0)+"%";$("wear").style.background=ratio>=1?"var(--accent)":ratio>=.8?"var(--warn)":"var(--ok)"}

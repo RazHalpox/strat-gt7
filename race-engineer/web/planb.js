@@ -36,12 +36,13 @@ const HTML=`<div class="pb" id="pb" hidden role="dialog" aria-modal="true" aria-
 let pbOpen=null,pbAutoOpen=false; // {kind:"now"|"after", X, atLap}
 const pct=x=>Math.round(x*fk());
 function ctxNow(){const S=window.__S;if(!S||!fin(S.L.lap))return null;const {L,laps,cons,rem}=S;
-  const c=cons>0?cons:NaN,done=laps.reduce((a,l)=>a+(l.ms>0?l.ms:0),0)/1000,ref=L.last_ms>0?L.last_ms/1000:(laps.length?laps[laps.length-1].ms/1000:90);
+  const c=cons>0?cons:NaN,done=Race.elapsed(laps,L.lap,L),ref=L.last_ms>0?L.last_ms/1000:(laps.length?laps[laps.length-1].ms/1000:90);
   return{fromLap:L.lap+1,fuel:fin(c)?Math.max(0,L.fuel-rem*c):L.fuel,elapsed:done+Math.max(0,(L.cur_ms||0)/1000)+rem*ref,
-    used:Replan.usedBefore(L.lap+1),firstStop:true,first:null,totalLaps:L.total_laps,c}}
+    used:Replan.usedBefore(L.lap+1,laps),firstStop:true,first:null,totalLaps:L.total_laps,c}}
 function ctxAfter(pl,g){const S=window.__S;if(!S)return null;const {L,laps,cons}=S;const e=laps.find(l=>l.n===pl);
-  return{fromLap:pl+1,fuel:e&&fin(e.fuel_end)?e.fuel_end:L.fuel,elapsed:laps.filter(l=>l.n<=pl).reduce((a,l)=>a+(l.ms>0?l.ms:0),0)/1000,
-    used:Replan.usedBefore(pl+1),firstStop:false,first:g||null,totalLaps:L.total_laps,c:cons>0?cons:NaN}}
+  // box placé après la ligne : l'essence ajoutée se voit dans le niveau actuel, pas dans celui de la fin du tour d'arrêt
+  return{fromLap:pl+1,fuel:e&&fin(e.fuel_end)?Math.max(e.fuel_end,L.fuel):L.fuel,elapsed:Race.elapsed(laps,pl+1,L),
+    used:Replan.usedBefore(pl+1,laps),firstStop:false,first:g||null,totalLaps:L.total_laps,c:cons>0?cons:NaN}}
 function optLine(r,kind){const f=r.rows[0],nx=r.rows.slice(1);
   const head=kind==="now"?`${CN[f.g]} · ${f.stop&&f.stop.add>0.05?"+"+pct(f.stop.add)+" %":"pneus seuls"}`:`${CN[f.g]} monté`;
   const tail=`${f.laps} tour${f.laps>1?"s":""} (T${f.from}–${f.to})`+(nx.length?", puis "+nx.map(x=>`${x.g} au T${x.from}${x.stop&&x.stop.add>0.05?" +"+pct(x.stop.add)+" %":" pneus seuls"}`).join(", "):", jusqu'à l'arrivée");

@@ -18,9 +18,18 @@ function mergeRaces(a,b){const del=arr(LS.getItem("gt7-races-del"));
   const gone=r=>del.some(d=>d.id===r.id||(d.k&&d.k===rkey(r)&&Math.abs(d.id-r.id)<H3));
   const groups=[];
   for(const r of arr(a).concat(arr(b))){if(!r||!r.id||gone(r))continue;const g=groups.find(g=>g.some(x=>x.id===r.id||same(x,r)));if(g)g.push(r);else groups.push([r])}
-  // une course = la version qui a le plus de tours, sous le plus petit numéro (le même sur tous les écrans)
+  // une course = la version qui a le plus de tours, sous le plus petit numéro (le même sur tous les écrans),
+  // avec les corrections faites à la main (gommes, circuit) et les arrêts mesurés de toutes les versions.
+  // Le résultat ne dépend pas de l'ordre des versions : sinon deux écrans se renverraient la leur sans fin.
+  const J=JSON.stringify,newer=(x,y)=>!x?y:(y.t||0)-(x.t||0)||(J(y)>J(x)?1:-1)>0?y:x;
   const out=groups.map(g=>{const best=g.slice().sort((x,y)=>(y.laps||[]).length-(x.laps||[]).length||(y.updated||0)-(x.updated||0)||x.id-y.id)[0];
-    const id=Math.min(...g.map(x=>x.id));return Object.assign({},best,{id,date:Math.min(...g.map(x=>x.date||x.id))})});
+    const o=Object.assign({},best,{id:Math.min(...g.map(x=>x.id)),date:Math.min(...g.map(x=>x.date||x.id))}),fix={},stop={};let circ=null;
+    for(const r of g){for(const k in r.gFix||{})fix[k]=newer(fix[k],r.gFix[k]);if(r.cT)circ=newer(circ,{t:r.cT,c:r.circuit})}
+    // même règle que learn.js : le ravitaillement d'abord, sinon l'arrêt au box plutôt que la voiture figée à l'entrée des stands
+    g.flatMap(r=>r.stops||[]).sort((x,y)=>(x.t||0)-(y.t||0)||(J(x)<J(y)?-1:1)).forEach(e=>{const s=stop[e.lap];
+      if(!s||e.added>0.3||(!(s.added>0.3)&&!(e.t-e.still*1000-s.t>60000)))stop[e.lap]=e});
+    if(Object.keys(fix).length)o.gFix=fix;if(circ){o.circuit=circ.c;o.cT=circ.t}o.stops=Object.values(stop);
+    return Object.fromEntries(Object.keys(o).sort().map(k=>[k,o[k]]))});
   return JSON.stringify(out.sort((x,y)=>y.id-x.id).slice(0,40))}
 const MERGE={"gt7-races":mergeRaces,"gt7-races-del":mergeDel},remote={};
 const LS=window.localStorage;if(!LS||!window.XMLHttpRequest||location.protocol==="file:")return;

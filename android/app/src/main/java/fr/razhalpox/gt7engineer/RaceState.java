@@ -15,9 +15,9 @@ public final class RaceState {
     private long lastRx;
     public volatile String mode = "attente"; // attente | live | demo
     private Integer lap;
-    private double lapFuel;
+    private double lapFuel;      // NaN : essence au début du tour inconnue (coupure de réception)
     private long lapT0;
-    private boolean pit;
+    private boolean pit;         // arrêt au stand pendant ce tour
     private Double prevFuel;
     private boolean moved;       // la voiture a roulé depuis le début du tour
     private long stillSince = -1; // arrêtée depuis (arrêt au stand sans essence)
@@ -25,8 +25,12 @@ public final class RaceState {
     // entrée dans la voie des stands, vue ici à 60 images/s (les écrans la reçoivent dans chaque image : pit_lane)
     private final java.util.ArrayDeque<double[]> pitBuf = new java.util.ArrayDeque<>(); // {t, vitesse, gaz, rupteur}
     private boolean pitLane;
-    private boolean fuelPit, stillPit; // indices d'arrêt du tour en cours
-    private long pitLaneT = -1;        // dernière fois que la voiture était dans la voie des stands
+    private long stillT = -1;          // dernière fois immobile depuis plus de 3 s
+    private long visitT = -1;          // passage aux stands en cours : dernière image dans la voie ou à l'arrêt
+    private boolean cont, contFuel;    // le passage a commencé au tour d'avant (box après la ligne) ; essence ajoutée après la ligne
+    private boolean zero;              // tour 0 vu (grille, chargement) depuis le début du tour en cours
+    private boolean inPause, pauseLive; private long pauseT; private double pauseX, pauseZ; // pauseLive : la course continue menu ouvert
+    private long last = -1;            // heure de l'image précédente (pour voir les coupures de réception)
     // entrée aux stands dans GT7 : la voiture passe d'un coup de ~200 km/h à 0 et reste figée quelques secondes
     // (transition vers la voie des stands), alors qu'aucun freinage ne peut faire ça. Signature immédiate.
     private long prevT = -1; private int prevLap = -1; // dernière image à plus de 40 km/h
@@ -75,8 +79,27 @@ public final class RaceState {
 
     public synchronized void reset(String newMode) {
         live = null; curMs = null; laps.clear(); lastRx = 0; lap = null; prevFuel = null; pit = false;
-        moved = false; stillSince = -1; minFuel = Double.NaN; fuelPit = stillPit = false; pitLaneT = -1; pitBuf.clear(); pitLane = false; prevT = -1; dropT = -1; gt7Replay = false; offSince = -1;
+        moved = false; stillSince = stillT = -1; minFuel = Double.NaN; visitT = -1; cont = contFuel = zero = false; inPause = false; last = -1;
+        pitBuf.clear(); pitLane = false; prevT = -1; dropT = -1; gt7Replay = false; offSince = -1;
         mode = newMode;
+    }
+
+    private void newLap(Gt7.Frame d, long t0, boolean known) {
+        lap = d.lap; lapT0 = t0; minFuel = d.fuel; lapFuel = known ? d.fuel : Double.NaN;
+        pit = contFuel = zero = false; stillSince = stillT = -1;
+        if (inPause && !pauseLive) pauseT = t0;
+    }
+
+    /** Pause (course hors ligne) : la voiture est figée, le chrono du tour s'arrête avec elle.
+     *  En ligne, la course continue menu ouvert : la voiture avance, le chrono aussi. */
+    private void trackPause(Gt7.Frame d, long now) {
+        if (d.paused) {
+            if (!inPause) { inPause = true; pauseLive = false; pauseT = now; pauseX = d.x; pauseZ = d.z; }
+            else if (!pauseLive && Math.abs(d.x - pauseX) + Math.abs(d.z - pauseZ) > 2) pauseLive = true;
+        } else if (inPause) {
+            if (!pauseLive && lapT0 > 0) lapT0 += now - pauseT;
+            inPause = false;
+        }
     }
 
     public synchronized void update(Gt7.Frame d, long now) {
@@ -86,44 +109,60 @@ public final class RaceState {
             if (offSince < 0) offSince = now;
             else if (now - offSince >= 2000) gt7Replay = true;
         } else if (!gt7Replay) offSince = -1;
+        boolean racing = onTrack(d) && !d.paused && !d.loading;
+        trackPause(d, now);
+        // passage aux stands : de l'entrée dans la voie jusqu'au retour à plus de 130 km/h
+        boolean tp = teleport(d, now);
+        pitLane = pitLaneCheck(d, now) || tp;
+        if (pitLane || (visitT >= 0 && d.speed < 1 && racing)) visitT = now;
+        else if (visitT >= 0 && (d.speed > 130 || now - visitT > 60000)) visitT = -1;
+        boolean inPits = visitT >= 0;
+        if (!inPits) cont = false;
         // ravitaillement : le carburant remonte (GT7 remplit petit à petit : on compare au plus bas du tour)
-        if (prevFuel != null && d.fuel > prevFuel + 0.5) fuelPit = true;
-        if (!Double.isNaN(minFuel) && d.fuel > minFuel + 0.5) fuelPit = true;
+        boolean refuel = (prevFuel != null && d.fuel > prevFuel + 0.5) || (!Double.isNaN(minFuel) && d.fuel > minFuel + 0.5);
         minFuel = Double.isNaN(minFuel) ? d.fuel : Math.min(minFuel, d.fuel);
         prevFuel = d.fuel;
         // arrêt au stand sans essence (pneus seuls) : voiture immobile plus de 3 s après avoir roulé
         if (d.speed > 30) moved = true;
-        if (moved && d.speed < 1 && onTrack(d) && !d.paused && !d.loading) {
+        if (moved && d.speed < 1 && racing) {
             if (stillSince < 0) stillSince = now;
-            else if (now - stillSince >= 3000) stillPit = true;
+            else if (now - stillSince >= 3000) stillT = now;
         } else stillSince = -1;
-        // arrêt au stand : essence ajoutée, ou voiture immobile 3 s APRÈS être passée par la voie des stands
-        // (un tête-à-queue ou l'attente sur la grille ne comptent pas). Au T1, l'entrée aux stands doit avoir été vue :
-        // au départ, GT7 peut remettre le plein ou laisser la voiture arrêtée sur la grille avec le compteur au T1.
-        boolean seenPitLane = pitLaneT >= 0 && now - pitLaneT < 90000; // la ligne peut couper la voie des stands
-        pit = (fuelPit && (lap == null || lap > 1 || seenPitLane)) || (stillPit && seenPitLane);
+        // arrêt au stand : essence ajoutée, ou voiture immobile 3 s PENDANT un passage aux stands (un tête-à-queue ou
+        // l'attente sur la grille ne comptent pas). Au T1, il faut avoir vu les stands : au départ, GT7 peut remettre le plein.
+        if ((refuel && (lap == null || lap > 1 || inPits)) || (inPits && stillT >= 0 && now - stillT < 30000)) {
+            if (!cont) pit = true;
+            else if (refuel) { contFuel = true; minFuel = d.fuel; } // box après la ligne : suite de l'arrêt déjà compté au tour d'avant
+        }
+        // retour au T1 après la grille ou un chargement : c'est un nouveau départ (le chrono repart de zéro)
+        boolean restart = zero && d.lap == 1 && lap != null && lap == 1;
         if (d.lap <= 0 && lap != null && lap >= 1) {
-            // tour 0 en pleine course (chargement, menu) : on garde l'historique
-        } else if (lap == null || d.lap < lap) {          // nouvelle course
+            zero = true; // tour 0 en pleine course (chargement, menu) : on garde l'historique
+        } else if (lap == null || d.lap < lap || restart) { // nouvelle course
             laps.clear();
-            lap = d.lap; lapFuel = d.fuel; lapT0 = now; pit = false; fuelPit = stillPit = false; pitLaneT = -1;
-            moved = false; stillSince = -1; minFuel = d.fuel;
+            newLap(d, now, true);
+            moved = false; visitT = -1; cont = false;
         } else if (d.lap > lap) {                           // tour terminé
+            // réception coupée pendant le passage de la ligne : l'essence à cet instant est inconnue (la conso des deux tours
+            // aussi), mais le temps officiel du tour donne l'heure du passage, donc le chrono en cours
+            boolean gap = last >= 0 && now - last > 2000;
+            long t0 = now;
+            if (gap && d.lap - lap == 1 && last <= lapT0 + d.lastMs && lapT0 + d.lastMs <= now) t0 = lapT0 + d.lastMs;
             if (lap >= 1 && d.lastMs > 0) {
                 Lap l = new Lap();
-                l.n = lap; l.ms = d.lastMs; l.pit = pit;
-                l.fuel = pit ? null : Math.round(Math.max(0.0, lapFuel - d.fuel) * 1000) / 1000.0;
+                l.n = d.lap - 1; l.ms = d.lastMs; l.pit = pit;
+                l.fuel = pit || contFuel || gap || Double.isNaN(lapFuel) ? null : Math.round(Math.max(0.0, lapFuel - d.fuel) * 1000) / 1000.0;
                 l.fuelEnd = Math.round(d.fuel * 100) / 100.0;
                 laps.add(l);
-                while (laps.size() > 200) laps.remove(0);
+                while (laps.size() > 500) laps.remove(0);
             }
-            lap = d.lap; lapFuel = d.fuel; lapT0 = now; pit = false; fuelPit = stillPit = false;
-            moved = d.speed > 30; stillSince = -1; minFuel = d.fuel;
-        }
-        curMs = (lapT0 > 0 && !d.paused) ? (now - lapT0) : null;
-        boolean tp = teleport(d, now);
-        pitLane = pitLaneCheck(d, now) || tp;
-        if (pitLane) pitLaneT = now;
+            boolean go = pit && inPits;                     // la ligne coupe la voie des stands : l'arrêt continue
+            newLap(d, t0, !gap);
+            cont = go;
+            moved = d.speed > 30;
+        } else zero = false;
+        last = now;
+        curMs = lapT0 > 0 ? (inPause && !pauseLive ? pauseT : now) - lapT0 : null;
         live = d;
     }
 

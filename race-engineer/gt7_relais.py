@@ -75,16 +75,20 @@ def salsa20_xor(key, nonce, data):
     return bytes(out)
 
 
+# Cles des formats "A" (296 octets, celui que l'appli demande), "B" (316) et "~" (344). La PS5 envoie le meme format a tout
+# le reseau : si une autre appli de telemetrie en demande un plus long, on le lit aussi (il commence par les memes donnees).
+GT7_XOR = (0xDEADBEAF, 0xDEADBEEF, 0x55FABB4F)
+
+
 def decrypt_gt7(data):
     if len(data) < 0x128:
         return None
     iv1 = struct.unpack_from("<I", data, 0x40)[0]
-    iv2 = iv1 ^ 0xDEADBEAF
-    nonce = struct.pack("<II", iv2, iv1)
-    dec = salsa20_xor(GT7_KEY, nonce, data)
-    if struct.unpack_from("<I", dec, 0)[0] != 0x47375330:  # "G7S0"
-        return None
-    return dec
+    for x in GT7_XOR:
+        nonce = struct.pack("<II", iv1 ^ x, iv1)
+        if salsa20_xor(GT7_KEY, nonce, data[:4]) == b"0S7G":      # "G7S0"
+            return salsa20_xor(GT7_KEY, nonce, data[:0x128])
+    return None
 
 
 def parse_gt7(p):
@@ -156,14 +160,18 @@ class RaceState:
         self._lap = None
         self._lap_fuel = None
         self._lap_t0 = None
-        self._pit = False
+        self._pit = False        # arret au stand pendant ce tour
         self._prev_fuel = None
         self._moved = False      # la voiture a roule depuis le debut du tour
         self._still_since = None # arretee depuis (arret au stand sans essence)
+        self._still_t = None     # derniere fois immobile depuis plus de 3 s
         self._min_fuel = None    # plus bas niveau de carburant du tour en cours
-        self._fuel_pit = False   # essence ajoutee pendant ce tour
-        self._still_pit = False  # immobile 3 s pendant ce tour
-        self._pit_lane_t = None  # derniere fois dans la voie des stands
+        self._visit = None       # passage aux stands en cours : derniere image dans la voie ou a l'arret
+        self._cont = False       # le passage aux stands a commence au tour d'avant (box place apres la ligne)
+        self._cont_fuel = False  # ... et l'essence a ete ajoutee apres la ligne
+        self._zero = False       # tour 0 vu (grille, chargement) depuis le debut du tour en cours
+        self._pause = None       # (t, x, z) au debut de la pause ; t = 0 si la course continue menu ouvert
+        self._last = None        # heure de l'image precedente (pour voir les coupures de reception)
         self._pit_buf = []       # entree dans la voie des stands : (t, vitesse, gaz, rupteur)
         self._prev = None        # (t, vitesse, tour) de l'image precedente
         self._drop = None        # (t, x, z) : voiture figee d'un coup (transition vers la voie des stands)
@@ -211,6 +219,28 @@ class RaceState:
             return all(x[2] < 5 for x in b)       # gaz a 0 : GT7 conduit seul dans la voie des stands
         return flat(1200, False)
 
+    def _new_lap(self, lap, fuel, now, known=True):
+        self._lap, self._lap_t0, self._min_fuel = lap, now, fuel
+        self._lap_fuel = fuel if known else None      # None : essence au debut du tour inconnue (coupure)
+        self._pit = self._cont_fuel = self._zero = False
+        self._still_since = self._still_t = None
+        if self._pause and self._pause[0]:
+            self._pause = (now, self._pause[1], self._pause[2])
+
+    def _track_pause(self, d, now):
+        """Pause (course hors ligne) : la voiture est figee, le chrono du tour s'arrete avec elle.
+        En ligne, la course continue menu ouvert : la voiture avance, le chrono aussi."""
+        if d["paused"]:
+            x, z = d.get("x") or 0, d.get("z") or 0
+            if self._pause is None:
+                self._pause = (now, x, z)
+            elif self._pause[0] and abs(x - self._pause[1]) + abs(z - self._pause[2]) > 2:
+                self._pause = (0, 0, 0)
+        elif self._pause is not None:
+            if self._pause[0] and self._lap_t0:
+                self._lap_t0 += now - self._pause[0]
+            self._pause = None
+
     def update(self, d, now=None):
         now = now or time.time()
         with self.lock:
@@ -230,51 +260,72 @@ class RaceState:
                 d = dict(d, on_track=True)
             lap = d["lap"]
             fuel = d["fuel"]
+            spd = d["speed"]
+            racing = d["on_track"] and not d["paused"] and not d["loading"]
+            self._track_pause(d, now)
+            # passage aux stands : de l'entree dans la voie jusqu'au retour a plus de 130 km/h
+            pl = self._teleport(d, now)
+            pl = self._pit_lane(d, now) or pl
+            if pl or (self._visit is not None and spd < 1 and racing):
+                self._visit = now
+            elif self._visit is not None and (spd > 130 or now - self._visit > 60):
+                self._visit = None
+            in_pits = self._visit is not None
+            if not in_pits:
+                self._cont = False
             # ravitaillement : le carburant remonte (GT7 remplit petit a petit : on compare au plus bas du tour)
-            if self._prev_fuel is not None and fuel > self._prev_fuel + 0.5:
-                self._fuel_pit = True
-            if self._min_fuel is not None and fuel > self._min_fuel + 0.5:
-                self._fuel_pit = True
+            refuel = (self._prev_fuel is not None and fuel > self._prev_fuel + 0.5) or \
+                     (self._min_fuel is not None and fuel > self._min_fuel + 0.5)
             self._min_fuel = fuel if self._min_fuel is None else min(self._min_fuel, fuel)
             self._prev_fuel = fuel
             # arret au stand sans essence (pneus seuls) : voiture immobile plus de 3 s apres avoir roule
-            spd = d["speed"]
             if spd > 30:
                 self._moved = True
-            if self._moved and spd < 1 and d["on_track"] and not d["paused"] and not d["loading"]:
+            if self._moved and spd < 1 and racing:
                 if self._still_since is None:
                     self._still_since = now
                 elif now - self._still_since >= 3:
-                    self._still_pit = True
+                    self._still_t = now
             else:
                 self._still_since = None
-            # arret au stand : essence ajoutee, ou immobile 3 s APRES etre passe par la voie des stands (un tete-a-queue
-            # ou l'attente sur la grille ne comptent pas). Au T1, l'entree aux stands doit avoir ete vue (plein remis au depart).
-            seen = self._pit_lane_t is not None and now - self._pit_lane_t < 90
-            self._pit = (self._fuel_pit and (self._lap is None or self._lap > 1 or seen)) or (self._still_pit and seen)
+            # arret au stand : essence ajoutee, ou immobile 3 s PENDANT un passage aux stands (un tete-a-queue ou
+            # l'attente sur la grille ne comptent pas). Au T1, il faut avoir vu les stands (plein remis au depart).
+            if (refuel and (self._lap is None or self._lap > 1 or in_pits)) or \
+                    (in_pits and self._still_t is not None and now - self._still_t < 30):
+                if not self._cont:
+                    self._pit = True
+                elif refuel:             # box apres la ligne : c'est la suite de l'arret deja compte au tour d'avant
+                    self._cont_fuel = True
+                    self._min_fuel = fuel
+            # retour au T1 apres la grille ou un chargement : c'est un nouveau depart (le chrono repart de zero)
+            restart = self._zero and lap == 1 and self._lap == 1
             if lap <= 0 and self._lap is not None and self._lap >= 1:
-                pass                                       # tour 0 en pleine course (chargement, menu) : on garde l'historique
-            elif self._lap is None or lap < self._lap:     # nouvelle course
+                self._zero = True                          # tour 0 en pleine course (chargement, menu) : on garde l'historique
+            elif self._lap is None or lap < self._lap or restart:   # nouvelle course
                 self.laps = []
-                self._lap, self._lap_fuel, self._lap_t0, self._pit = lap, fuel, now, False
-                self._moved, self._still_since, self._min_fuel = False, None, fuel
-                self._fuel_pit = self._still_pit = False
-                self._pit_lane_t = None
+                self._new_lap(lap, fuel, now)
+                self._moved, self._visit, self._cont = False, None, False
             elif lap > self._lap:                          # tour termine
+                # reception coupee pendant le passage de la ligne : l'essence a cet instant est inconnue (la conso des
+                # deux tours aussi), mais le temps officiel du tour donne l'heure du passage, donc le chrono en cours
+                gap, t0 = self._last is not None and now - self._last > 2, now
+                if gap and lap - self._lap == 1 and self._last <= self._lap_t0 + d["last_ms"] / 1000 <= now:
+                    t0 = self._lap_t0 + d["last_ms"] / 1000
                 if self._lap >= 1 and d["last_ms"] > 0:
-                    used = None if self._pit else max(0.0, self._lap_fuel - fuel)
-                    self.laps.append({"n": self._lap, "ms": d["last_ms"],
+                    unknown = self._pit or self._cont_fuel or gap or self._lap_fuel is None
+                    used = None if unknown else max(0.0, self._lap_fuel - fuel)
+                    self.laps.append({"n": lap - 1, "ms": d["last_ms"],
                                       "fuel": round(used, 3) if used is not None else None,
                                       "pit": self._pit, "fuel_end": round(fuel, 2)})
-                    self.laps = self.laps[-200:]
-                self._lap, self._lap_fuel, self._lap_t0, self._pit = lap, fuel, now, False
-                self._moved, self._still_since, self._min_fuel = spd > 30, None, fuel
-                self._fuel_pit = self._still_pit = False
-            cur = int((now - self._lap_t0) * 1000) if self._lap_t0 and not d["paused"] else None
-            tp = self._teleport(d, now)
-            pl = self._pit_lane(d, now) or tp
-            if pl:
-                self._pit_lane_t = now
+                    self.laps = self.laps[-500:]
+                self._cont = self._pit and in_pits         # la ligne coupe la voie des stands : l'arret continue
+                self._new_lap(lap, fuel, t0, not gap)
+                self._moved = spd > 30
+            else:
+                self._zero = False
+            self._last = now
+            t_cur = self._pause[0] if self._pause and self._pause[0] else now
+            cur = int((t_cur - self._lap_t0) * 1000) if self._lap_t0 else None
             self.live = dict(d, cur_ms=cur, pit_lane=pl, gt7_replay=self.gt7_replay)
 
     def snapshot(self):
@@ -389,11 +440,12 @@ def ps5_loop(ps5_ip, stop=None):
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(("0.0.0.0", LOCAL_RECV_PORT))
     sock.settimeout(1.0)
-    last_hb = 0.0
+    last_hb = last_pkt = 0.0
     warned = False
     while not (stop and stop.is_set()):
         now = time.time()
-        if now - last_hb > 5:      # la PS5 arrete d'envoyer sans heartbeat regulier
+        # la PS5 arrete d'envoyer sans signal regulier ; tant qu'on ne recoit rien, on l'appelle plus souvent
+        if now - last_hb > (5 if now - last_pkt < 10 else 2):
             try:
                 sock.sendto(b"A", (ps5_ip, PS5_SEND_PORT))
             except OSError as e:
@@ -415,7 +467,7 @@ def ps5_loop(ps5_ip, stop=None):
             STATE.mode = "live"
             print("  > Telemetrie GT7 recue. C'est parti !")
         d = parse_gt7(dec)
-        now = time.time()
+        now = last_pkt = time.time()
         STATE.update(d, now)
         REC.write(d, now)
     sock.close()

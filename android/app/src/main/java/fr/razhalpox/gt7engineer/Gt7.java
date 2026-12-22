@@ -51,16 +51,21 @@ public final class Gt7 {
         return out;
     }
 
+    private static final int SIZE = 0x128; // format « A », celui que l'appli demande
+    /** Clés des formats « A » (296 octets), « B » (316) et « ~ » (344). La PS5 envoie le même format à tout le réseau : si une
+     *  autre appli de télémétrie en demande un plus long, on le lit aussi (il commence par les mêmes données). */
+    private static final int[] XOR = {0xDEADBEAF, 0xDEADBEEF, 0x55FABB4F};
+
     /** Renvoie le paquet déchiffré, ou null si ce n'est pas un paquet GT7. */
     public static ByteBuffer decrypt(byte[] data, int len) {
-        if (len < 0x128) return null;
-        ByteBuffer in = ByteBuffer.wrap(data, 0, len).order(ByteOrder.LITTLE_ENDIAN);
-        int iv1 = in.getInt(0x40);
-        int iv2 = iv1 ^ 0xDEADBEAF;
-        byte[] dec = salsa20(iv2, iv1, data, len);
-        ByteBuffer p = ByteBuffer.wrap(dec).order(ByteOrder.LITTLE_ENDIAN);
-        if (p.getInt(0) != 0x47375330) return null; // "G7S0"
-        return p;
+        if (len < SIZE) return null;
+        int iv1 = ByteBuffer.wrap(data, 0, len).order(ByteOrder.LITTLE_ENDIAN).getInt(0x40);
+        for (int x : XOR) {
+            byte[] head = salsa20(iv1 ^ x, iv1, data, 4);
+            if (head[0] != 0x30 || head[1] != 0x53 || head[2] != 0x37 || head[3] != 0x47) continue; // "G7S0"
+            return ByteBuffer.wrap(salsa20(iv1 ^ x, iv1, data, SIZE)).order(ByteOrder.LITTLE_ENDIAN);
+        }
+        return null;
     }
 
     /** Une image de la télémétrie, au même format que le relais Python. */

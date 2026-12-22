@@ -16,7 +16,7 @@ public final class Engine {
 
     public final RaceState state = new RaceState();
     private volatile boolean running;
-    private Thread thread;
+    private volatile Thread thread;
     private DatagramSocket sock;
     /** Adresse de la PS5 trouvée (utile quand on la cherche automatiquement). */
     public volatile String ps5Found = null;
@@ -82,55 +82,72 @@ public final class Engine {
         sock = null;
     }
 
+    /** Vrai tant que ce fil est le fil de réception actif (arrêt puis nouveau départ : l'ancien se termine). */
+    private boolean mine() { return running && Thread.currentThread() == thread; }
+
     private void ps5Loop(String ip) {
         ps5Found = null;
         error = null;
         boolean auto = ip == null || ip.trim().isEmpty();
-        try {
-            DatagramSocket s = new DatagramSocket(null);
-            s.setReuseAddress(true);
-            s.setBroadcast(true);
-            s.bind(new InetSocketAddress(LOCAL_RECV_PORT));
-            s.setSoTimeout(1000);
-            sock = s;
-            InetAddress target = auto ? InetAddress.getByName("255.255.255.255") : InetAddress.getByName(ip.trim());
-            byte[] hb = {'A'};
-            byte[] buf = new byte[4096];
-            long lastHb = 0;
-            while (running) {
-                long now = System.currentTimeMillis();
-                if (now - lastHb > (ps5Found == null ? 2000 : 5000)) { // sans heartbeat régulier, la PS5 arrête d'envoyer
-                    try {
-                        s.send(new DatagramPacket(hb, 1, target, PS5_SEND_PORT));
-                        error = null;
-                    } catch (Exception e) {
-                        error = "PS5 injoignable : " + e.getMessage();
-                    }
-                    lastHb = now;
+        while (mine()) {
+            try (DatagramSocket s = new DatagramSocket(null)) {
+                s.setReuseAddress(true);
+                s.setBroadcast(true);
+                s.bind(new InetSocketAddress(LOCAL_RECV_PORT));
+                s.setSoTimeout(1000);
+                synchronized (this) {
+                    if (!mine()) return;
+                    sock = s;
                 }
-                DatagramPacket pk = new DatagramPacket(buf, buf.length);
+                receive(s, auto, InetAddress.getByName(auto ? "255.255.255.255" : ip.trim()));
+            } catch (Exception e) {
+                // Wi-Fi coupé, réseau changé… : la réception reprend toute seule
+                if (mine()) error = "Réception interrompue, nouvel essai : " + e.getMessage();
+            }
+            if (mine()) try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
+        }
+    }
+
+    private void receive(DatagramSocket s, boolean auto, InetAddress target) throws java.io.IOException {
+        byte[] hb = {'A'};
+        byte[] buf = new byte[4096];
+        InetAddress found = null; // adresse d'où arrive la télémétrie (recherche automatique)
+        long lastHb = 0, lastPk = 0;
+        while (mine()) {
+            long now = System.currentTimeMillis();
+            boolean silent = now - lastPk > 10000;
+            if (now - lastHb > (silent ? 2000 : 5000)) { // sans signal régulier, la PS5 arrête d'envoyer
                 try {
-                    s.receive(pk);
-                } catch (SocketTimeoutException e) {
-                    continue;
+                    // recherche automatique : tant que rien n'arrive, on appelle tout le réseau (la PS5 a pu changer d'adresse)
+                    if (found != null) s.send(new DatagramPacket(hb, 1, found, PS5_SEND_PORT));
+                    if (found == null || silent) s.send(new DatagramPacket(hb, 1, target, PS5_SEND_PORT));
+                    error = null;
+                } catch (Exception e) {
+                    error = "PS5 injoignable : " + e.getMessage();
                 }
-                ByteBuffer dec = Gt7.decrypt(pk.getData(), pk.getLength());
-                if (dec == null) continue;
-                if (ps5Found == null) {
-                    ps5Found = pk.getAddress().getHostAddress();
-                    if (auto) target = pk.getAddress(); // ensuite, on parle directement à la PS5
-                }
+                lastHb = now;
+            }
+            DatagramPacket pk = new DatagramPacket(buf, buf.length);
+            try {
+                s.receive(pk);
+            } catch (SocketTimeoutException e) {
+                continue;
+            }
+            ByteBuffer dec = Gt7.decrypt(pk.getData(), pk.getLength());
+            if (dec == null) continue;
+            Gt7.Frame fr = Gt7.parse(dec);
+            synchronized (this) {
+                if (!mine()) return;
+                if (auto && !pk.getAddress().equals(found)) found = pk.getAddress(); // ensuite, on parle directement à la PS5
+                ps5Found = pk.getAddress().getHostAddress();
                 state.mode = "live";
-                Gt7.Frame fr = Gt7.parse(dec);
-                long t = System.currentTimeMillis();
+                long t = lastPk = System.currentTimeMillis();
                 state.update(fr, t);
                 if (recBase != null) {
                     if (rec == null) rec = Recorder.create(recBase);
                     rec.write(fr, t);
                 }
             }
-        } catch (Exception e) {
-            if (running) error = "Réception impossible : " + e.getMessage();
         }
     }
 

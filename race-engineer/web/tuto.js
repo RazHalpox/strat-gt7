@@ -85,7 +85,7 @@ function wizard(){
   function finish(){
     const n=readS(),T=n.S;T.mode=A.mode;if(A.mode==="time")T.duree=A.duree;else T.laps=A.laps;
     T.tank=A.tank;T.start=A.tank;const c=num(A.cAvg);if(c>0){T.consMode="avg";T.cAvg=Math.round(c*100)/100}
-    const nr=["S","M","H"].filter(k=>A.req[k]);["S","M","H"].forEach(k=>{T[k]=Object.assign({},T[k]||{},{req:A.req[k]})});
+    const nr=["S","M","H"].filter(k=>A.req[k]);["S","M","H"].forEach(k=>{T[k]=Object.assign({},T[k]||{},{req:A.req[k]},A.req[k]?{no:false}:{})});
     T.nReq=Math.max(1,nr.length);n.tab="strat";
     try{localStorage.setItem("gt7-endu-v1",JSON.stringify(n))}catch(e){}
     put(W,"1");close();
